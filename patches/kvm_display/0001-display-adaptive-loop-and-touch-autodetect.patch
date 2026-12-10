@@ -1,5 +1,32 @@
+diff --git a/kvmui/setup_scr_Monitor.c b/kvmui/setup_scr_Monitor.c
+index 68b37a2..775d2f5 100644
+--- a/kvmui/setup_scr_Monitor.c
++++ b/kvmui/setup_scr_Monitor.c
+@@ -22,13 +22,12 @@ void setup_scr_Monitor(lv_ui *ui)
+     ui->Monitor = lv_obj_create(NULL);
+     lv_obj_set_size(ui->Monitor, 240, 240);
+     lv_obj_set_scrollbar_mode(ui->Monitor, LV_SCROLLBAR_MODE_OFF);
+-    lv_obj_add_flag(ui->Monitor, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+ 
+     //Write style for Monitor, Part: LV_PART_MAIN, State: LV_STATE_DEFAULT.
+     lv_obj_set_style_bg_opa(ui->Monitor, 255, LV_PART_MAIN|LV_STATE_DEFAULT);
+     lv_obj_set_style_bg_color(ui->Monitor, lv_color_hex(0x000000), LV_PART_MAIN|LV_STATE_DEFAULT);
+     lv_obj_set_style_bg_grad_dir(ui->Monitor, LV_GRAD_DIR_NONE, LV_PART_MAIN|LV_STATE_DEFAULT);
+-    lv_obj_clear_flag(ui->Monitor, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_clear_flag(ui->Monitor, LV_OBJ_FLAG_SCROLLABLE);
+ 
+     //Write codes Monitor_CPU_Used_Cont
+     ui->Monitor_CPU_Used_Cont = lv_obj_create(ui->Monitor);
+@@ -237,6 +236,7 @@ void setup_scr_Monitor(lv_ui *ui)
+     lv_obj_set_pos(ui->Monitor_CPU_Temp_Cont, 10, 120);
+     lv_obj_set_size(ui->Monitor_CPU_Temp_Cont, 220, 40);
+     lv_obj_set_scrollbar_mode(ui->Monitor_CPU_Temp_Cont, LV_SCROLLBAR_MODE_OFF);
++    lv_obj_clear_flag(ui->Monitor_CPU_Temp_Cont, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_SCROLLABLE);
+ 
+     //Write style for Monitor_CPU_Temp_Cont, Part: LV_PART_MAIN, State: LV_STATE_DEFAULT.
+     lv_obj_set_style_border_width(ui->Monitor_CPU_Temp_Cont, 0, LV_PART_MAIN|LV_STATE_DEFAULT);
 diff --git a/screen.c b/screen.c
-index d0916b2..86ebacf 100644
+index d0916b2..e194204 100644
 --- a/screen.c
 +++ b/screen.c
 @@ -1,8 +1,13 @@
@@ -58,7 +85,7 @@ index d0916b2..86ebacf 100644
  void init_lvgl() {
      lv_init();
      fbdev_init();
-@@ -107,7 +147,9 @@ void init_lvgl() {
+@@ -107,11 +147,15 @@ void init_lvgl() {
      lv_disp_drv_register(&disp_drv);
  
      evdev_init();
@@ -69,7 +96,13 @@ index d0916b2..86ebacf 100644
  
      lv_indev_drv_init(&indev_drv);
      indev_drv.type = LV_INDEV_TYPE_POINTER;
-@@ -137,7 +179,7 @@ void init_lvgl() {
+     indev_drv.read_cb = indev_read_with_guard;
++    indev_drv.gesture_limit = 30;
++    indev_drv.gesture_min_velocity = 1;
+     lv_indev_drv_register(&indev_drv);
+  
+     setup_ui(&guider_ui);
+@@ -137,7 +181,7 @@ void init_lvgl() {
  void *run_lvgl_loop(void *arg) {
      while(1) {
          lvgl_lock();
@@ -78,15 +111,15 @@ index d0916b2..86ebacf 100644
          restore_update();
  
          /* A rotation requested by the UI is applied here, on the LVGL thread and
-@@ -148,7 +190,12 @@ void *run_lvgl_loop(void *arg) {
+@@ -148,7 +192,12 @@ void *run_lvgl_loop(void *arg) {
              ui_rotation_apply(rotation);
          }
          lvgl_unlock();
 -        usleep(500);
-+        if (next_ms < 10) {
++        if (next_ms < 1) {
++            next_ms = 1;
++        } else if (next_ms > 10) {
 +            next_ms = 10;
-+        } else if (next_ms > 50) {
-+            next_ms = 50;
 +        }
 +        usleep(next_ms * 1000);
      }
