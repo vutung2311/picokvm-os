@@ -94,7 +94,7 @@ index c26c63f..869e343 100644
      //Write style for Version_ui_Version_cont, Part: LV_PART_MAIN, State: LV_STATE_DEFAULT.
      lv_obj_set_style_border_width(ui->Version_ui_Version_cont, 0, LV_PART_MAIN|LV_STATE_DEFAULT);
 diff --git a/screen.c b/screen.c
-index 1ce437b..4fb2c52 100644
+index 0c57ba4..aace097 100644
 --- a/screen.c
 +++ b/screen.c
 @@ -1,7 +1,12 @@
@@ -155,6 +155,19 @@ index 1ce437b..4fb2c52 100644
      lv_indev_drv_register(&indev_drv);
   
      setup_ui(&guider_ui);
+@@ -67,8 +97,10 @@ void init_lvgl() {
+ 
+ void *run_lvgl_loop(void *arg) {
+     while(1) {
+-        lv_timer_handler();
+-        usleep(500);
++        uint32_t sleep_ms = lv_timer_handler();
++        if (sleep_ms > 30) sleep_ms = 30;
++        if (sleep_ms < 5) sleep_ms = 5;
++        usleep(sleep_ms * 1000);
+     }
+ }
+ 
 diff --git a/update.c b/update.c
 index b39fdf2..ad0378a 100644
 --- a/update.c

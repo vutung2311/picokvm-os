@@ -32,36 +32,51 @@ fi
 cd "$ROOT_DIR/kvm_video"
 RK_APP_CROSS="$SDK_PATH/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf"
 RK_MEDIA_OUTPUT="$SDK_PATH/media/out"
-INCLUDES="-I. -I./npu/include -I./osd -I./include/rknn -I./include/opencv4 -I$RK_MEDIA_OUTPUT/include -I$RK_MEDIA_OUTPUT/include/libdrm -I$RK_MEDIA_OUTPUT/rga_samples/utils/allocator/include"
-CFLAGS="$INCLUDES -Wno-int-conversion -Wno-implicit-function-declaration -Wno-discarded-qualifiers -O2"
-CXXFLAGS="$INCLUDES -DRV1106_1103 -O2"
-LDFLAGS="-L$RK_MEDIA_OUTPUT/lib -lpthread -lrockit -lrockchip_mpp -lrga -lm -L./lib -lrknnmrt -s"
+INCLUDES=(
+    -I.
+    -I./npu/include
+    -I./osd
+    -I./include/rknn
+    -I./include/opencv4
+    "-I$RK_MEDIA_OUTPUT/include"
+    "-I$RK_MEDIA_OUTPUT/include/libdrm"
+    "-I$RK_MEDIA_OUTPUT/rga_samples/utils/allocator/include"
+)
+CFLAGS=("${INCLUDES[@]}" -Wno-int-conversion -Wno-implicit-function-declaration -Wno-discarded-qualifiers -O2)
+CXXFLAGS=("${INCLUDES[@]}" -DRV1106_1103 -O2)
+LDFLAGS=("-L$RK_MEDIA_OUTPUT/lib" -lpthread -lrockit -lrockchip_mpp -lrga -lm -L./lib -lrknnmrt -s)
 
 mkdir -p build/bin build/obj build/obj/npu/src build/obj/osd
 
-$RK_APP_CROSS-gcc $CFLAGS -c main.c -o build/obj/main.o
-$RK_APP_CROSS-gcc $CFLAGS -c video.c -o build/obj/video.o
-$RK_APP_CROSS-gcc $CFLAGS -c edid.c -o build/obj/edid.o
-$RK_APP_CROSS-gcc $CFLAGS -c ctrl.c -o build/obj/ctrl.o
-$RK_APP_CROSS-gcc $CFLAGS -c frozen.c -o build/obj/frozen.o
-$RK_APP_CROSS-gcc $CFLAGS -c osd/overlay.c -o build/obj/osd/overlay.o
-$RK_APP_CROSS-gcc $CFLAGS -c npu/src/preprocess.c -o build/obj/npu/src/preprocess.o
-$RK_APP_CROSS-gcc $CFLAGS -x c -c "$RK_MEDIA_OUTPUT/rga_samples/utils/allocator/dma_alloc.cpp" -o build/obj/dma_alloc.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -c main.c -o build/obj/main.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -c video.c -o build/obj/video.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -c edid.c -o build/obj/edid.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -c ctrl.c -o build/obj/ctrl.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -c frozen.c -o build/obj/frozen.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -c osd/overlay.c -o build/obj/osd/overlay.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -c npu/src/preprocess.c -o build/obj/npu/src/preprocess.o
+"$RK_APP_CROSS-gcc" "${CFLAGS[@]}" -x c -c "$RK_MEDIA_OUTPUT/rga_samples/utils/allocator/dma_alloc.cpp" -o build/obj/dma_alloc.o
 
-$RK_APP_CROSS-g++ $CXXFLAGS -c npu/src/yolov5.cc -o build/obj/npu/src/yolov5.o
-$RK_APP_CROSS-g++ $CXXFLAGS -c npu/src/postprocess.cc -o build/obj/npu/src/postprocess.o
-$RK_APP_CROSS-g++ $CXXFLAGS -c npu/src/yolo_c_api.cc -o build/obj/npu/src/yolo_c_api.o
+"$RK_APP_CROSS-g++" "${CXXFLAGS[@]}" -c npu/src/yolov5.cc -o build/obj/npu/src/yolov5.o
+"$RK_APP_CROSS-g++" "${CXXFLAGS[@]}" -c npu/src/postprocess.cc -o build/obj/npu/src/postprocess.o
+"$RK_APP_CROSS-g++" "${CXXFLAGS[@]}" -c npu/src/yolo_c_api.cc -o build/obj/npu/src/yolo_c_api.o
 
-$RK_APP_CROSS-g++ -o build/bin/kvm_video \
+"$RK_APP_CROSS-g++" -o build/bin/kvm_video \
   build/obj/main.o build/obj/video.o build/obj/edid.o build/obj/ctrl.o build/obj/frozen.o \
   build/obj/osd/overlay.o build/obj/npu/src/preprocess.o build/obj/dma_alloc.o \
   build/obj/npu/src/yolov5.o build/obj/npu/src/postprocess.o build/obj/npu/src/yolo_c_api.o \
-  $LDFLAGS
+  "${LDFLAGS[@]}"
 
 cp -fv build/bin/kvm_video "$OUT_BIN/kvm_video"
 
 echo "==> Building kvm_app (Go backend & Web UI)..."
-if [ ! -f "$ROOT_DIR/kvm/static/index.html" ]; then
+ui_stale=0
+if [ "${FORCE_UI_BUILD:-0}" = "1" ] || [ ! -f "$ROOT_DIR/kvm/static/index.html" ]; then
+    ui_stale=1
+elif [ -n "$(find "$ROOT_DIR/kvm/ui/src" "$ROOT_DIR/kvm/ui/package.json" -newer "$ROOT_DIR/kvm/static/index.html" -print -quit 2>/dev/null)" ]; then
+    ui_stale=1
+fi
+if [ "$ui_stale" = "1" ]; then
     echo "  Building frontend device assets..."
     cd "$ROOT_DIR/kvm/ui"
     npm ci
@@ -69,7 +84,13 @@ if [ ! -f "$ROOT_DIR/kvm/static/index.html" ]; then
 fi
 
 cd "$ROOT_DIR/kvm"
-GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o "$OUT_BIN/kvm_app" cmd/main.go
+APP_VERSION="${APP_VERSION:-0.1.4}"
+BUILD_TS="$(date -u +%Y%m%d%H%M%S)"
+GO_LDFLAGS="-s -w -X kvm.builtAppVersion=$APP_VERSION -X kvm.builtTimestamp=$BUILD_TS"
+if [ -n "${OTA_PUBLIC_KEY:-}" ]; then
+    GO_LDFLAGS="$GO_LDFLAGS -X kvm.builtOtaPublicKey=$OTA_PUBLIC_KEY"
+fi
+GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -tags netgo -ldflags="$GO_LDFLAGS" -o "$OUT_BIN/kvm_app" cmd/main.go
 
 echo "==> Building kvm_vpn daemon..."
 cd "$ROOT_DIR/kvm_vpn"
@@ -82,19 +103,35 @@ ls -lh "$OUT_BIN"
 SYSTEM_IMG="$ROOT_DIR/output/system.img"
 if [ ! -f "$SYSTEM_IMG" ] && [ -f "$ROOT_DIR/kvm_system/split_and_check_md5.sh" ]; then
     echo "==> Extracting reference system.img from kvm_system for binary sync..."
-    cat "$ROOT_DIR/kvm_system"/update_system.tar.split.* | tar -xC "$ROOT_DIR/output" system.img 2>/dev/null || true
+    mapfile -t split_parts < <(printf '%s\n' "$ROOT_DIR/kvm_system"/update_system.tar.split.* | sort -V)
+    cat "${split_parts[@]}" | tar -xC "$ROOT_DIR/output" system.img
 fi
+
+run_debugfs() {
+    local img="$1"
+    local cmd="$2"
+    local allow_missing="${3:-0}"
+    local out
+    if ! out=$(debugfs -w -R "$cmd" "$img" 2>&1); then
+        echo "Error: debugfs failed ($cmd): $out" >&2
+        return 1
+    fi
+    if [ "$allow_missing" != "1" ] && echo "$out" | grep -qiE "file not found|ext2fs_|error|failed|cannot|permission denied|no space"; then
+        echo "Error: debugfs reported error ($cmd): $out" >&2
+        return 1
+    fi
+}
 
 if [ -f "$SYSTEM_IMG" ] && command -v debugfs >/dev/null 2>&1; then
     echo "==> Injecting compiled applications into system.img..."
     for bin in "$OUT_BIN"/kvm_*; do
         [ -f "$bin" ] || continue
         bname=$(basename "$bin")
-        debugfs -w -R "rm /usr/bin/$bname" "$SYSTEM_IMG" >/dev/null 2>&1 || true
-        debugfs -w -R "write $bin /usr/bin/$bname" "$SYSTEM_IMG" >/dev/null 2>&1
+        run_debugfs "$SYSTEM_IMG" "rm /usr/bin/$bname" 1
+        run_debugfs "$SYSTEM_IMG" "write $bin /usr/bin/$bname"
         echo "  [OK] Injected $bname into /usr/bin/"
     done
-    debugfs -w -R "rm /usr/bin/zerotier-cli" "$SYSTEM_IMG" >/dev/null 2>&1 || true
-    debugfs -w -R "symlink /usr/bin/zerotier-cli zerotier-one" "$SYSTEM_IMG" >/dev/null 2>&1 || true
+    run_debugfs "$SYSTEM_IMG" "rm /usr/bin/zerotier-cli" 1
+    run_debugfs "$SYSTEM_IMG" "symlink /usr/bin/zerotier-cli zerotier-one"
 fi
 
