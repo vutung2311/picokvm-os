@@ -1,0 +1,235 @@
+diff --git a/sysdrv/source/kernel/arch/arm/boot/dts/rv1106-luckfox-pico-kvm-ipc.dtsi b/sysdrv/source/kernel/arch/arm/boot/dts/rv1106-luckfox-pico-kvm-ipc.dtsi
+index 437c563e3..9fec15cff 100755
+--- a/sysdrv/source/kernel/arch/arm/boot/dts/rv1106-luckfox-pico-kvm-ipc.dtsi
++++ b/sysdrv/source/kernel/arch/arm/boot/dts/rv1106-luckfox-pico-kvm-ipc.dtsi
+@@ -10,13 +10,15 @@
+ 
+ / {
+ 	chosen {
+-		bootargs = "earlycon=uart8250,mmio32,0xff4c0000 console=ttyFIQ0 root=/dev/mmcblk0p7 rootwait snd_soc_core.prealloc_buffer_size_kbytes=16 coherent_pool=0";
++		bootargs = "earlycon=uart8250,mmio32,0xff4c0000 console=ttyFIQ0 rootwait snd_soc_core.prealloc_buffer_size_kbytes=16 coherent_pool=0";
+ 	};
+ 
++	/delete-node/ adc-keys;
++
+ 	backlight: backlight {
+ 		status = "okay";
+ 		compatible = "pwm-backlight";
+-		pwms = <&pwm1 0 100000 50000>;
++		pwms = <&pwm9 0 100000 50000>;
+ 		brightness-levels = <
+ 			  0   1   2   3   4   5   6   7
+ 			  8   9  10  11  12  13  14  15
+@@ -126,9 +128,8 @@ vcc_3v3: vcc-3v3 {
+ 	vdd_arm: vdd-arm {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "vdd_arm";
+-		regulator-min-microvolt = <800000>;
+-		regulator-max-microvolt = <1000000>;
+-		regulator-init-microvolt = <900000>;
++		regulator-min-microvolt = <900000>;
++		regulator-max-microvolt = <900000>;
+ 		regulator-always-on;
+ 		regulator-boot-on;
+ 	};
+@@ -159,6 +160,19 @@ hdmi_osc: hdmi-osc {
+ 			#clock-cells = <0>;
+ 	};
+ 
++	vcc_hdmiin: vcc-hdmiin {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc_hdmiin";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		enable-active-high;
++		gpio = <&gpio3 RK_PD2 GPIO_ACTIVE_HIGH>;
++		vin-supply = <&vcc_3v3>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&hdmiin_pwren>;
++		regulator-always-on;
++	};
++
+ };
+ 
+ /***************************** audio ********************************/
+@@ -207,6 +221,32 @@ &dsm {
+ 
+ &cpu0 {
+ 	cpu-supply = <&vdd_arm>;
++	#cooling-cells = <2>;
++};
++
++&cpu0_opp_table {
++	opp-1416000000 {
++		status = "disabled";
++	};
++	opp-1512000000 {
++		status = "disabled";
++	};
++	opp-1608000000 {
++		status = "disabled";
++	};
++};
++
++&soc_thermal {
++	cooling-maps {
++		map0 {
++			trip = <&threshold>;
++			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++		};
++		map1 {
++			trip = <&target>;
++			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++		};
++	};
+ };
+ 
+ /*************************** CSI *********************************/
+@@ -230,7 +270,7 @@ port@0 {
+ 			csi_dphy_input0: endpoint@0 {
+ 			  reg = <0>;
+ 			  remote-endpoint = <&tc358743_out>;
+-			  data-lanes = <1 2>;
++			  data-lanes = <1 2 3 4>;
+ 			};
+ 		};
+ 
+@@ -249,20 +289,18 @@ csi_dphy_output: endpoint@0 {
+ 
+ &i2c4 {
+ 	status = "okay";
+-	clock-frequency = <400000>;
++	clock-frequency = <100000>;
+ 	pinctrl-names = "default";
+-	pinctrl-0 = <&i2c4m2_xfer &tp_rst &tp_irq>;
++	pinctrl-0 = <&i2c4m2_xfer>;
+ 
+ 	tc358743: tc358743@f {
+ 		compatible = "toshiba,tc358743";
+ 		reg = <0x0f>;
+ 		clocks = <&cru MCLK_REF_MIPI0>;
+-		//clocks = <&hdmi_osc>;
+ 		clock-names = "refclk";
+-		reset-gpios = <&gpio3 RK_PC5 GPIO_ACTIVE_HIGH>;
+-		//reset-gpios = <&gpio2 RK_PA3 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&gpio2 RK_PA3 GPIO_ACTIVE_LOW>;
+ 		pinctrl-names = "default";
+-		pinctrl-0 = <&mipi_refclk_out0>;
++		pinctrl-0 = <&mipi_refclk_out0 &hdmiin_rst>;
+ 		rockchip,camera-module-index = <0>;
+ 		rockchip,camera-module-facing = "back";
+ 		rockchip,camera-module-name = "CMK-OT2119-PC1";
+@@ -286,9 +324,8 @@ CST816:touchscreen@15 {
+ 
+     	interrupt-parent = <&gpio3>;
+     	interrupts = <RK_PD1 IRQ_TYPE_EDGE_FALLING>;
+-
+-    	reset-gpios = <&gpio3 RK_PD2 GPIO_ACTIVE_LOW>;
+     	pinctrl-names = "default";
++    	pinctrl-0 = <&tp_irq>;
+     };
+ };
+ 
+@@ -377,9 +414,13 @@ &tsadc {
+ 
+ /**************************** LCD/TP ******************************/
+ &pwm1 {
++	status = "disabled";
++};
++
++&pwm9 {
+ 	status = "okay";
+ 	pinctrl-names = "active";
+-	pinctrl-0 = <&pwm1m2_pins>;
++	pinctrl-0 = <&pwm9m1_pins>;
+ };
+ 
+ &display_subsystem {
+@@ -410,7 +451,6 @@ fbtft@0{
+ 		fps = <30>;
+ 		buswidth = <8>;
+ 		debug = <0x7>;
+-		led-gpios = <&gpio1 RK_PC5 GPIO_ACTIVE_HIGH>;//BL
+ 		dc-gpios = <&gpio1 RK_PC4 GPIO_ACTIVE_HIGH>;      //DC
+ 		reset-gpios = <&gpio1 RK_PC3 GPIO_ACTIVE_LOW>;    //RES
+ 	};
+@@ -432,12 +472,27 @@ spi0m0_cs0: spi0m0-cs0 {
+ 		};
+ 	};
+ 		
+-	touchscreen {
+-		tp_rst:tp-rst {
++	i2s0 {
++		i2s0_pins_input: i2s0-pins-input {
++			rockchip,pins =
++				<2 RK_PA1 2 &pcfg_pull_none>,
++				<2 RK_PA0 2 &pcfg_pull_none>,
++				<2 RK_PA5 2 &pcfg_pull_none>;
++		};
++	};
++
++	hdmiin {
++		hdmiin_pwren: hdmiin-pwren {
+ 			rockchip,pins = <3 RK_PD2 RK_FUNC_GPIO &pcfg_pull_up>;
+ 		};
+ 
+-		tp_irq:tp-irq {
++		hdmiin_rst: hdmiin-rst {
++			rockchip,pins = <2 RK_PA3 RK_FUNC_GPIO &pcfg_pull_up>;
++		};
++	};
++
++	touchscreen {
++		tp_irq: tp-irq {
+ 			rockchip,pins = <3 RK_PD1 RK_FUNC_GPIO &pcfg_pull_none>;
+ 		};
+ 	};
+diff --git a/sysdrv/source/kernel/arch/arm/boot/dts/rv1106g-luckfox-pico-kvm.dts b/sysdrv/source/kernel/arch/arm/boot/dts/rv1106g-luckfox-pico-kvm.dts
+index 353c4622a..cd6666606 100755
+--- a/sysdrv/source/kernel/arch/arm/boot/dts/rv1106g-luckfox-pico-kvm.dts
++++ b/sysdrv/source/kernel/arch/arm/boot/dts/rv1106g-luckfox-pico-kvm.dts
+@@ -28,7 +28,7 @@ i2s_sound: i2s-sound {
+ 		simple-audio-card,frame-master = <&dailink0_master>;
+ 		status = "okay";
+ 		pinctrl-names = "default";
+-		pinctrl-0 = <&i2s0_pins>;
++		pinctrl-0 = <&i2s0_pins_input>;
+ 		
+ 		simple-audio-card,cpu {
+ 			sound-dai = <&i2s0_8ch>;
+diff --git a/sysdrv/source/kernel/arch/arm/configs/luckfox_kvm_rv1106_linux_defconfig b/sysdrv/source/kernel/arch/arm/configs/luckfox_kvm_rv1106_linux_defconfig
+index e7ae4d834..a5fd1ceb3 100755
+--- a/sysdrv/source/kernel/arch/arm/configs/luckfox_kvm_rv1106_linux_defconfig
++++ b/sysdrv/source/kernel/arch/arm/configs/luckfox_kvm_rv1106_linux_defconfig
+@@ -24,8 +24,13 @@ CONFIG_UACCESS_WITH_MEMCPY=y
+ CONFIG_CMDLINE="user_debug=31"
+ CONFIG_CMDLINE_EXTEND=y
+ CONFIG_CPU_FREQ=y
++CONFIG_CPU_FREQ_STAT=y
+ CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y
++CONFIG_CPU_FREQ_GOV_POWERSAVE=y
+ CONFIG_CPU_FREQ_GOV_USERSPACE=y
++CONFIG_CPU_FREQ_GOV_ONDEMAND=y
++CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
++CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+ CONFIG_CPUFREQ_DT=y
+ CONFIG_ARM_ROCKCHIP_CPUFREQ=y
+ CONFIG_CPU_IDLE=y
+diff --git a/sysdrv/source/kernel/arch/arm/configs/luckfox_rv1106_linux_defconfig b/sysdrv/source/kernel/arch/arm/configs/luckfox_rv1106_linux_defconfig
+index 39c0532d2..3a749dd12 100755
+--- a/sysdrv/source/kernel/arch/arm/configs/luckfox_rv1106_linux_defconfig
++++ b/sysdrv/source/kernel/arch/arm/configs/luckfox_rv1106_linux_defconfig
+@@ -24,8 +24,13 @@ CONFIG_UACCESS_WITH_MEMCPY=y
+ CONFIG_CMDLINE="user_debug=31"
+ CONFIG_CMDLINE_EXTEND=y
+ CONFIG_CPU_FREQ=y
++CONFIG_CPU_FREQ_STAT=y
+ CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y
++CONFIG_CPU_FREQ_GOV_POWERSAVE=y
+ CONFIG_CPU_FREQ_GOV_USERSPACE=y
++CONFIG_CPU_FREQ_GOV_ONDEMAND=y
++CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
++CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+ CONFIG_CPUFREQ_DT=y
+ CONFIG_ARM_ROCKCHIP_CPUFREQ=y
+ CONFIG_CPU_IDLE=y

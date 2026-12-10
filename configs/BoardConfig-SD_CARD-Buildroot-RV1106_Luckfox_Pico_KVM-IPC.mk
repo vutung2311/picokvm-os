@@ -100,8 +100,8 @@ export RK_KERNEL_DEFCONFIG_FRAGMENT="rv1106-bt.config luckfox_rv1106-wwan-ndis-p
 # build ipc web backend
 #export RK_APP_IPCWEB_BACKEND=y
 
-# enable install app to oem partition
-export RK_BUILD_APP_TO_OEM_PARTITION=y
+# enable install app to oem partition (unused on SD A/B layout without oem partition)
+#export RK_BUILD_APP_TO_OEM_PARTITION=y
 
 # enable rockchip test
 export RK_ENABLE_ROCKCHIP_TEST=y
@@ -114,7 +114,7 @@ export RK_ENABLE_ROCKCHIP_TEST=y
 #################################################
 
 # specify pre.sh for delete/overlay files
-export RK_PRE_BUILD_OEM_SCRIPT=luckfox-buildroot-oem-pre.sh
+#export RK_PRE_BUILD_OEM_SCRIPT=luckfox-buildroot-oem-pre.sh
 
 # specify post.sh for delete/overlay files
 export RK_PRE_BUILD_USERDATA_SCRIPT=luckfox-userdata-pre.sh

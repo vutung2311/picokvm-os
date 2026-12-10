@@ -4,6 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MEDIUM="${1:-sd_card}"
 
+case "$MEDIUM" in
+    sd_card|emmc) ;;
+    *)
+        echo "ERROR: Invalid medium '$MEDIUM'. Expected 'sd_card' or 'emmc'." >&2
+        exit 1
+        ;;
+esac
+
 echo "==> Configuring Bootloader for target medium: $MEDIUM..."
 "$ROOT_DIR/scripts/apply-patches.sh"
 
@@ -24,6 +32,7 @@ mkdir -p "$ROOT_DIR/output"
 cp -fv "$ROOT_DIR/sdk/output/image/idblock.img" "$ROOT_DIR/output/idblock.img"
 cp -fv "$ROOT_DIR/sdk/output/image/uboot.img" "$ROOT_DIR/output/uboot.img"
 cp -fv "$ROOT_DIR/sdk/output/image/env.img" "$ROOT_DIR/output/env.img"
+echo "$MEDIUM" > "$ROOT_DIR/output/.medium"
 
 echo "==> Bootloader built successfully for $MEDIUM:"
 echo "    - $ROOT_DIR/output/idblock.img"

@@ -11,3 +11,15 @@ index 99c648b26..69a83d1ab 100644
  		else if (strstr(part_type, "EFI"))
  			ab_update_root_uuid();
  		break;
+diff --git a/sysdrv/source/uboot/u-boot/configs/luckfox_kvm_rv1106_uboot_defconfig b/sysdrv/source/uboot/u-boot/configs/luckfox_kvm_rv1106_uboot_defconfig
+index f7cb34eed..894ff8775 100644
+--- a/sysdrv/source/uboot/u-boot/configs/luckfox_kvm_rv1106_uboot_defconfig
++++ b/sysdrv/source/uboot/u-boot/configs/luckfox_kvm_rv1106_uboot_defconfig
+@@ -11,7 +11,6 @@ CONFIG_ROCKCHIP_FIT_IMAGE=y
+ CONFIG_USING_KERNEL_DTB_V2=y
+ CONFIG_ROCKCHIP_FIT_IMAGE_PACK=y
+ CONFIG_ROCKCHIP_CMD="sd_update -"
+-CONFIG_ROCKCHIP_EMMC_IOMUX=y
+ CONFIG_SPL_SERIAL_SUPPORT=y
+ CONFIG_SPL_DRIVERS_MISC_SUPPORT=y
+ CONFIG_TARGET_EVB_RV1106=y
