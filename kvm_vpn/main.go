@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -29,11 +30,16 @@ const (
 // WorkerPool manages execution of VPN background tasks and action processing
 // without allocating new goroutines dynamically, controlling GC and RSS on embedded Linux.
 type WorkerPool struct {
-	tasks    chan func()
-	workers  int
-	idleTick *time.Timer
+	tasks     chan func()
+	workers   int
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	closed    atomic.Bool
+
 	idleMu   sync.Mutex
-	busy     int32
+	idleTick *time.Timer
+	lastGC   time.Time
+	busy     atomic.Int32
 }
 
 func newWorkerPool(numWorkers, queueSize int) *WorkerPool {
@@ -41,6 +47,7 @@ func newWorkerPool(numWorkers, queueSize int) *WorkerPool {
 		tasks:   make(chan func(), queueSize),
 		workers: numWorkers,
 	}
+	p.wg.Add(numWorkers)
 	for i := 0; i < numWorkers; i++ {
 		go p.workerLoop()
 	}
@@ -48,6 +55,9 @@ func newWorkerPool(numWorkers, queueSize int) *WorkerPool {
 }
 
 func (p *WorkerPool) Submit(task func()) bool {
+	if p.closed.Load() {
+		return false
+	}
 	select {
 	case p.tasks <- task:
 		return true
@@ -57,11 +67,26 @@ func (p *WorkerPool) Submit(task func()) bool {
 	}
 }
 
+func (p *WorkerPool) Close() {
+	p.closeOnce.Do(func() {
+		p.closed.Store(true)
+		p.idleMu.Lock()
+		if p.idleTick != nil {
+			p.idleTick.Stop()
+			p.idleTick = nil
+		}
+		p.idleMu.Unlock()
+		close(p.tasks)
+		p.wg.Wait()
+	})
+}
+
 func (p *WorkerPool) workerLoop() {
+	defer p.wg.Done()
 	for task := range p.tasks {
-		atomic.AddInt32(&p.busy, 1)
+		p.busy.Add(1)
 		task()
-		atomic.AddInt32(&p.busy, -1)
+		p.busy.Add(-1)
 		p.scheduleControlledGC()
 	}
 }
@@ -69,23 +94,33 @@ func (p *WorkerPool) workerLoop() {
 func (p *WorkerPool) scheduleControlledGC() {
 	p.idleMu.Lock()
 	defer p.idleMu.Unlock()
-	// Trigger GC only when queue is drained and no workers are active
-	if len(p.tasks) == 0 && atomic.LoadInt32(&p.busy) == 0 {
-		if p.idleTick != nil {
-			p.idleTick.Stop()
-		}
-		p.idleTick = time.AfterFunc(2*time.Second, func() {
-			p.idleMu.Lock()
-			defer p.idleMu.Unlock()
-			if len(p.tasks) == 0 && atomic.LoadInt32(&p.busy) == 0 {
-				runtime.GC()
-				debug.FreeOSMemory()
-			}
-		})
+	if p.closed.Load() || len(p.tasks) != 0 || p.busy.Load() != 0 {
+		return
 	}
+	if p.idleTick != nil {
+		p.idleTick.Reset(2 * time.Second)
+		return
+	}
+	p.idleTick = time.AfterFunc(2*time.Second, func() {
+		p.idleMu.Lock()
+		shouldFree := !p.closed.Load() &&
+			len(p.tasks) == 0 &&
+			p.busy.Load() == 0 &&
+			(p.lastGC.IsZero() || time.Since(p.lastGC) >= 30*time.Second)
+		if shouldFree {
+			p.lastGC = time.Now()
+		}
+		p.idleMu.Unlock()
+
+		// Release OS memory outside idleMu so worker completions don't stall on STW GC
+		if shouldFree {
+			runtime.GC()
+			debug.FreeOSMemory()
+		}
+	})
 }
 
-var vpnWorkerPool = newWorkerPool(2, 32)
+var vpnWorkerPool = newWorkerPool(6, 64)
 
 // CtrlAction represents incoming request from kvm_app.
 type CtrlAction struct {
@@ -106,20 +141,28 @@ type CtrlResponse struct {
 
 // VpnUpdateDisplayState is sent to kvm_app to update the front LCD status icons.
 type VpnUpdateDisplayState struct {
-	TailScaleState string `json:"TailScaleState"`
-	ZeroTierState  string `json:"ZeroTierState"`
+	TailScaleState string `json:"tailscale_state"`
+	ZeroTierState  string `json:"zerotier_state"`
 }
 
+var validZeroTierNetID = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
+
 type VPNManager struct {
-	mu sync.RWMutex
+	mu       sync.RWMutex
+	daemonMu sync.Mutex
 
 	// Tailscale state
-	tsState       string
-	tsIP          string
-	tsLoginURL    string
-	tsXEdge       bool
-	tsLastRefresh time.Time
-	tsRefreshing  bool
+	tsState          string
+	tsIP             string
+	tsLoginURL       string
+	tsXEdge          bool
+	tsLastRefresh    time.Time
+	tsLoginStartedAt time.Time
+	tsRefreshing     bool
+	tsLoginCancel    context.CancelFunc
+	tsClientMu       sync.Mutex
+	tsClientSock     string
+	tsClient         *http.Client
 
 	// ZeroTier state
 	ztState       string
@@ -145,6 +188,8 @@ func findBinary(names ...string) string {
 			filepath.Join("/usr/sbin", name),
 			filepath.Join("/userdata/vpn-tools", name),
 			filepath.Join("/userdata/vpn-tools", name, "current", name),
+			filepath.Join("/userdata/vpn-tools/tailscale/current", name),
+			filepath.Join("/userdata/vpn-tools/zerotier/current", name),
 			filepath.Join("/userdata/picokvm/bin", name),
 		}
 		for _, loc := range standardLocations {
@@ -193,11 +238,34 @@ func isTailscaleDaemonAlive(sockPath string) bool {
 	return true
 }
 
+func (m *VPNManager) getTailscaleHTTPClient(sockPath string) *http.Client {
+	m.tsClientMu.Lock()
+	defer m.tsClientMu.Unlock()
+	if m.tsClient != nil && m.tsClientSock == sockPath {
+		return m.tsClient
+	}
+	if m.tsClient != nil {
+		m.tsClient.CloseIdleConnections()
+	}
+	m.tsClientSock = sockPath
+	m.tsClient = &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+			},
+			MaxIdleConns:    2,
+			IdleConnTimeout: 30 * time.Second,
+		},
+		Timeout: 1200 * time.Millisecond,
+	}
+	return m.tsClient
+}
+
 func (m *VPNManager) queryTailscaleStatus() {
 	sockPath := findTailscaleSocket()
 	if sockPath == "" || !isTailscaleDaemonAlive(sockPath) {
 		m.mu.Lock()
-		if m.tsState != "connecting" {
+		if m.tsState != "cancel" && (m.tsState != "connecting" || time.Since(m.tsLoginStartedAt) > 10*time.Second) {
 			m.tsState = "disconnected"
 		}
 		m.tsIP = ""
@@ -211,14 +279,7 @@ func (m *VPNManager) queryTailscaleStatus() {
 	parsed := false
 
 	// Method 1: LocalAPI HTTP endpoint directly over unix socket (takes ~1ms, 0 subprocess forks)
-	client := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
-			},
-		},
-		Timeout: 1200 * time.Millisecond,
-	}
+	client := m.getTailscaleHTTPClient(sockPath)
 	req, err := http.NewRequest("GET", "http://local-tailscaled.sock/localapi/v0/status", nil)
 	if err == nil {
 		resp, err := client.Do(req)
@@ -274,18 +335,16 @@ func (m *VPNManager) queryTailscaleStatus() {
 			m.tsIP = ips[0]
 		}
 	case "NeedsLogin":
-		if status.AuthURL != "" {
-			m.tsLoginURL = status.AuthURL
-		}
+		m.tsLoginURL = status.AuthURL
 		if m.tsLoginURL != "" {
 			m.tsState = "connected"
-		} else {
+		} else if m.tsState != "cancel" {
 			m.tsState = "connecting"
 		}
 	case "NeedsMachineAuth":
 		m.tsState = "connected"
 	default:
-		if m.tsState != "connecting" {
+		if m.tsState != "connecting" && m.tsState != "cancel" {
 			m.tsState = "disconnected"
 			m.tsIP = ""
 			m.tsLoginURL = ""
@@ -302,7 +361,7 @@ func (m *VPNManager) refreshTailscaleStatusAsync() {
 	m.tsRefreshing = true
 	m.mu.Unlock()
 
-	vpnWorkerPool.Submit(func() {
+	ok := vpnWorkerPool.Submit(func() {
 		defer func() {
 			m.mu.Lock()
 			m.tsRefreshing = false
@@ -311,6 +370,11 @@ func (m *VPNManager) refreshTailscaleStatusAsync() {
 		}()
 		m.queryTailscaleStatus()
 	})
+	if !ok {
+		m.mu.Lock()
+		m.tsRefreshing = false
+		m.mu.Unlock()
+	}
 }
 
 func (m *VPNManager) loginTailscale(xEdge bool) error {
@@ -320,31 +384,38 @@ func (m *VPNManager) loginTailscale(xEdge bool) error {
 	}
 
 	m.mu.Lock()
+	if m.tsLoginCancel != nil {
+		m.tsLoginCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	m.tsLoginCancel = cancel
 	m.tsXEdge = xEdge
 	m.tsState = "connecting"
+	m.tsLoginStartedAt = time.Now()
 	m.tsLoginURL = ""
 	m.tsIP = ""
 	m.mu.Unlock()
 
 	// Ensure tailscaled is running
-	ensureTailscaledRunning()
+	m.ensureTailscaledRunning()
 
 	sockPath := findTailscaleSocket()
 	if sockPath == "" {
 		sockPath = "/run/tailscale/tailscaled.sock"
 	}
 
-	vpnWorkerPool.Submit(func() {
+	submitted := vpnWorkerPool.Submit(func() {
+		defer cancel()
 		args := []string{"--socket=" + sockPath, "up", "--reset"}
 		if xEdge {
 			args = append(args, "--login-server", "https://login.xedge.cc")
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-
 		cmd := exec.CommandContext(ctx, tsBin, args...)
 		out, _ := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			return
+		}
 		outputStr := string(out)
 
 		// Parse auth URL if output contains one
@@ -352,12 +423,14 @@ func (m *VPNManager) loginTailscale(xEdge bool) error {
 			line = strings.TrimSpace(line)
 			if strings.Contains(line, "https://") && (strings.Contains(line, "login") || strings.Contains(line, "auth")) {
 				m.mu.Lock()
-				fields := strings.Fields(line)
-				for _, f := range fields {
-					if strings.HasPrefix(f, "http") {
-						m.tsLoginURL = f
-						m.tsState = "connected"
-						break
+				if m.tsState != "cancel" {
+					fields := strings.Fields(line)
+					for _, f := range fields {
+						if strings.HasPrefix(f, "http") {
+							m.tsLoginURL = f
+							m.tsState = "connected"
+							break
+						}
 					}
 				}
 				m.mu.Unlock()
@@ -368,21 +441,56 @@ func (m *VPNManager) loginTailscale(xEdge bool) error {
 		// Refresh status
 		m.queryTailscaleStatus()
 	})
+	if !submitted {
+		cancel()
+		m.mu.Lock()
+		m.tsState = "disconnected"
+		m.mu.Unlock()
+		return fmt.Errorf("vpn worker pool busy")
+	}
 
 	return nil
 }
 
+func (m *VPNManager) cancelTailscale() error {
+	m.mu.Lock()
+	if m.tsLoginCancel != nil {
+		m.tsLoginCancel()
+		m.tsLoginCancel = nil
+	}
+	m.tsState = "cancel"
+	m.tsLoginURL = ""
+	m.tsIP = ""
+	m.tsLastRefresh = time.Now()
+	m.mu.Unlock()
+	return nil
+}
+
 func (m *VPNManager) logoutTailscale() error {
+	m.mu.Lock()
+	if m.tsLoginCancel != nil {
+		m.tsLoginCancel()
+		m.tsLoginCancel = nil
+	}
+	m.mu.Unlock()
+
 	tsBin := findBinary("tailscale")
 	sockPath := findTailscaleSocket()
 	if sockPath == "" {
 		sockPath = "/run/tailscale/tailscaled.sock"
 	}
 	if tsBin != "" && isTailscaleDaemonAlive(sockPath) {
-		ctx, cancel := context.WithTimeout(context.Background(), defaultCmdTimeout)
-		defer cancel()
-		_ = exec.CommandContext(ctx, tsBin, "--socket="+sockPath, "down").Run()
-		_ = exec.CommandContext(ctx, tsBin, "--socket="+sockPath, "logout").Run()
+		ctxDown, cancelDown := context.WithTimeout(context.Background(), defaultCmdTimeout)
+		if err := exec.CommandContext(ctxDown, tsBin, "--socket="+sockPath, "down").Run(); err != nil {
+			log.Printf("[kvm_vpn] tailscale down warning: %v", err)
+		}
+		cancelDown()
+
+		ctxLogout, cancelLogout := context.WithTimeout(context.Background(), defaultCmdTimeout)
+		if err := exec.CommandContext(ctxLogout, tsBin, "--socket="+sockPath, "logout").Run(); err != nil {
+			log.Printf("[kvm_vpn] tailscale logout warning: %v", err)
+		}
+		cancelLogout()
 	}
 
 	m.mu.Lock()
@@ -394,12 +502,18 @@ func (m *VPNManager) logoutTailscale() error {
 	return nil
 }
 
-func ensureTailscaledRunning() {
+func isProcessAlive(name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "pgrep", "-x", name).Run() == nil
+}
+
+func (m *VPNManager) ensureTailscaledRunning() {
+	m.daemonMu.Lock()
+	defer m.daemonMu.Unlock()
+
 	sockPath := findTailscaleSocket()
-	if isTailscaleDaemonAlive(sockPath) {
-		return
-	}
-	if exec.Command("pgrep", "-x", "tailscaled").Run() == nil {
+	if isTailscaleDaemonAlive(sockPath) || isProcessAlive("tailscaled") {
 		return
 	}
 	daemonBin := findBinary("tailscaled")
@@ -413,12 +527,24 @@ func ensureTailscaledRunning() {
 		"--socket=/run/tailscale/tailscaled.sock",
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	logFile, err := os.OpenFile("/userdata/tailscale/tailscaled.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	logPath := "/userdata/tailscale/tailscaled.log"
+	if info, statErr := os.Stat(logPath); statErr == nil && info.Size() > 1024*1024 {
+		_ = os.Truncate(logPath, 0)
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 	}
-	_ = cmd.Start()
+	startErr := cmd.Start()
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+	if startErr != nil {
+		log.Printf("[kvm_vpn] Failed to start tailscaled: %v", startErr)
+		return
+	}
+	go func(c *exec.Cmd) { _ = c.Wait() }(cmd)
 	time.Sleep(1 * time.Second)
 }
 
@@ -433,7 +559,7 @@ func (m *VPNManager) refreshZeroTierStatusAsync(networkID string) {
 	m.ztRefreshing = true
 	m.mu.Unlock()
 
-	vpnWorkerPool.Submit(func() {
+	ok := vpnWorkerPool.Submit(func() {
 		defer func() {
 			m.mu.Lock()
 			m.ztRefreshing = false
@@ -442,6 +568,11 @@ func (m *VPNManager) refreshZeroTierStatusAsync(networkID string) {
 		}()
 		m.queryZeroTierStatus(networkID)
 	})
+	if !ok {
+		m.mu.Lock()
+		m.ztRefreshing = false
+		m.mu.Unlock()
+	}
 }
 
 func findZeroTierCli() (string, []string) {
@@ -552,13 +683,32 @@ func (m *VPNManager) queryZeroTierStatus(networkID string) {
 	}
 }
 
-func (m *VPNManager) loginZeroTier(networkID string) error {
+func validateZeroTierNetworkID(networkID string) error {
+	if !validZeroTierNetID.MatchString(networkID) {
+		return fmt.Errorf("invalid zerotier network_id: must be 16 hex characters")
+	}
+	return nil
+}
+
+func (m *VPNManager) loginZeroTier(networkID, configNetworkID string) error {
+	if err := validateZeroTierNetworkID(networkID); err != nil {
+		return err
+	}
+
 	bin, baseArgs := findZeroTierCli()
 	if bin == "" {
 		return fmt.Errorf("neither zerotier-cli nor zerotier-one binary found on system")
 	}
 
-	ensureZeroTierDaemonRunning()
+	m.ensureZeroTierDaemonRunning()
+
+	if configNetworkID != "" && !strings.EqualFold(configNetworkID, networkID) && validateZeroTierNetworkID(configNetworkID) == nil {
+		leaveCtx, cancelLeave := context.WithTimeout(context.Background(), defaultCmdTimeout)
+		leaveArgs := append([]string{}, baseArgs...)
+		leaveArgs = append(leaveArgs, "leave", configNetworkID)
+		_ = exec.CommandContext(leaveCtx, bin, leaveArgs...).Run()
+		cancelLeave()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultCmdTimeout)
 	defer cancel()
@@ -583,6 +733,12 @@ func (m *VPNManager) loginZeroTier(networkID string) error {
 }
 
 func (m *VPNManager) logoutZeroTier(networkID string) error {
+	if networkID != "" {
+		if err := validateZeroTierNetworkID(networkID); err != nil {
+			return err
+		}
+	}
+
 	bin, baseArgs := findZeroTierCli()
 	if bin != "" && networkID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), defaultCmdTimeout)
@@ -601,8 +757,11 @@ func (m *VPNManager) logoutZeroTier(networkID string) error {
 	return nil
 }
 
-func ensureZeroTierDaemonRunning() {
-	if exec.Command("pgrep", "-x", "zerotier-one").Run() == nil {
+func (m *VPNManager) ensureZeroTierDaemonRunning() {
+	m.daemonMu.Lock()
+	defer m.daemonMu.Unlock()
+
+	if isProcessAlive("zerotier-one") {
 		return
 	}
 	daemonBin := findBinary("zerotier-one")
@@ -612,7 +771,11 @@ func ensureZeroTierDaemonRunning() {
 	_ = os.MkdirAll("/var/lib/zerotier-one", 0755)
 	cmd := exec.Command(daemonBin, "-d")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	_ = cmd.Start()
+	if err := cmd.Start(); err != nil {
+		log.Printf("[kvm_vpn] Failed to start zerotier-one: %v", err)
+		return
+	}
+	go func(c *exec.Cmd) { _ = c.Wait() }(cmd)
 	time.Sleep(1 * time.Second)
 }
 
@@ -649,8 +812,15 @@ func handleAction(action CtrlAction) CtrlResponse {
 			resp.Result = map[string]interface{}{"status": "ok"}
 		}
 
-	case "logout_tailscale", "cancel_tailscale":
+	case "logout_tailscale":
 		if err := vpnMgr.logoutTailscale(); err != nil {
+			resp.Error = err.Error()
+		} else {
+			resp.Result = map[string]interface{}{"status": "ok"}
+		}
+
+	case "cancel_tailscale":
+		if err := vpnMgr.cancelTailscale(); err != nil {
 			resp.Error = err.Error()
 		} else {
 			resp.Result = map[string]interface{}{"status": "ok"}
@@ -675,15 +845,21 @@ func handleAction(action CtrlAction) CtrlResponse {
 
 	case "login_zerotier":
 		netID := ""
+		configNetID := ""
 		if val, ok := action.Params["network_id"]; ok {
 			if s, ok := val.(string); ok {
-				netID = s
+				netID = strings.TrimSpace(s)
+			}
+		}
+		if val, ok := action.Params["config_network_id"]; ok {
+			if s, ok := val.(string); ok {
+				configNetID = strings.TrimSpace(s)
 			}
 		}
 		if netID == "" {
 			resp.Error = "network_id parameter required"
 		} else {
-			if err := vpnMgr.loginZeroTier(netID); err != nil {
+			if err := vpnMgr.loginZeroTier(netID, configNetID); err != nil {
 				resp.Error = err.Error()
 			} else {
 				vpnMgr.mu.RLock()
@@ -724,22 +900,23 @@ func main() {
 	debug.SetMemoryLimit(16 * 1024 * 1024)
 	debug.SetGCPercent(50)
 
+	defer vpnWorkerPool.Close()
+
 	log.Println("[kvm_vpn] Starting PicoKVM VPN helper daemon...")
 
 	// Initial status scan on daemon start
 	vpnMgr.queryTailscaleStatus()
 
-	// Listen for termination signals
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	for {
+	for ctx.Err() == nil {
 		log.Printf("[kvm_vpn] Connecting to IPC socket: %s", socketPath)
-		conn, err := net.Dial("unixpacket", socketPath)
+		conn, err := net.DialTimeout("unixpacket", socketPath, 3*time.Second)
 		if err != nil {
 			log.Printf("[kvm_vpn] Waiting for %s: %v (retrying in 2s)", socketPath, err)
 			select {
-			case <-sigCh:
+			case <-ctx.Done():
 				log.Println("[kvm_vpn] Terminating on signal")
 				return
 			case <-time.After(2 * time.Second):
@@ -748,12 +925,24 @@ func main() {
 		}
 
 		log.Println("[kvm_vpn] Successfully connected to kvm_app IPC socket")
-		runClientSession(conn, sigCh)
+		runClientSession(ctx, conn)
 	}
+	log.Println("[kvm_vpn] Terminating on signal")
 }
 
-func runClientSession(conn net.Conn, sigCh <-chan os.Signal) {
+func runClientSession(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+
+	sessionDone := make(chan struct{})
+	defer close(sessionDone)
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-sessionDone:
+		}
+	}()
 
 	sendMu := sync.Mutex{}
 	sendMsg := func(resp CtrlResponse) error {
@@ -792,8 +981,17 @@ func runClientSession(conn net.Conn, sigCh <-chan os.Signal) {
 			select {
 			case <-stopDisplay:
 				return
+			case <-ctx.Done():
+				return
 			case <-ticker.C:
 				vpnMgr.refreshTailscaleStatusAsync()
+				vpnMgr.mu.RLock()
+				ztNetID := vpnMgr.ztNetworkID
+				vpnMgr.mu.RUnlock()
+				if ztNetID != "" {
+					vpnMgr.refreshZeroTierStatusAsync(ztNetID)
+				}
+
 				vpnMgr.mu.RLock()
 				disp := VpnUpdateDisplayState{
 					TailScaleState: vpnMgr.tsState,
@@ -815,7 +1013,6 @@ func runClientSession(conn net.Conn, sigCh <-chan os.Signal) {
 	// Incoming message read loop
 	readBuf := make([]byte, 4096)
 	for {
-		// Use non-blocking / read with timeout checking sigCh
 		n, err := conn.Read(readBuf)
 		if err != nil {
 			log.Printf("[kvm_vpn] Connection error or disconnected: %v", err)
@@ -829,11 +1026,16 @@ func runClientSession(conn net.Conn, sigCh <-chan os.Signal) {
 		}
 
 		log.Printf("[kvm_vpn] Received action: %s (seq: %d)", action.Action, action.Seq)
-		vpnWorkerPool.Submit(func() {
+		if !vpnWorkerPool.Submit(func() {
 			resp := handleAction(action)
 			if err := sendMsg(resp); err != nil {
 				log.Printf("[kvm_vpn] Failed to send response: %v", err)
 			}
-		})
+		}) {
+			_ = sendMsg(CtrlResponse{
+				Seq:   action.Seq,
+				Error: "vpn worker pool busy",
+			})
+		}
 	}
 }
