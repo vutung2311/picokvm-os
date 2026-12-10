@@ -1,0 +1,94 @@
+diff --git a/screen.c b/screen.c
+index d0916b2..86ebacf 100644
+--- a/screen.c
++++ b/screen.c
+@@ -1,8 +1,13 @@
++#define _GNU_SOURCE
+ #include <time.h>
+ #include <sys/time.h>
+ #include <stdio.h>
+ #include <unistd.h>
+ #include <pthread.h>
++#include <fcntl.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <linux/input.h>
+ 
+ #include "screen.h"
+ #include "lvgl/lvgl.h"
+@@ -91,6 +96,41 @@ static void indev_read_with_guard(lv_indev_drv_t * drv, lv_indev_data_t * data)
+     touch_guard_until_ms = 0;
+ }
+ 
++#define BITS_PER_LONG_EV (sizeof(unsigned long) * 8)
++#define TEST_EV_BIT(bit, arr) (((arr)[(bit) / BITS_PER_LONG_EV] >> ((bit) % BITS_PER_LONG_EV)) & 1UL)
++
++static void find_touch_event_device(char *path_buf, size_t buf_len) {
++    char candidate[64];
++    for (int i = 0; i < 10; i++) {
++        snprintf(candidate, sizeof(candidate), "/dev/input/event%d", i);
++        int fd = open(candidate, O_RDONLY | O_NONBLOCK);
++        if (fd < 0) {
++            continue;
++        }
++
++        char name[128] = {0};
++        if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) >= 0 && strcasestr(name, "cst816") != NULL) {
++            snprintf(path_buf, buf_len, "%s", candidate);
++            close(fd);
++            return;
++        }
++
++        unsigned long ev_bits[(EV_MAX / BITS_PER_LONG_EV) + 1] = {0};
++        unsigned long abs_bits[(ABS_MAX / BITS_PER_LONG_EV) + 1] = {0};
++        if (ioctl(fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits) >= 0 &&
++            TEST_EV_BIT(EV_ABS, ev_bits) &&
++            ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) >= 0 &&
++            TEST_EV_BIT(ABS_X, abs_bits) && TEST_EV_BIT(ABS_Y, abs_bits)) {
++            snprintf(path_buf, buf_len, "%s", candidate);
++            close(fd);
++            return;
++        }
++
++        close(fd);
++    }
++    snprintf(path_buf, buf_len, "/dev/input/event0");
++}
++
+ void init_lvgl() {
+     lv_init();
+     fbdev_init();
+@@ -107,7 +147,9 @@ void init_lvgl() {
+     lv_disp_drv_register(&disp_drv);
+ 
+     evdev_init();
+-    evdev_set_file("/dev/input/event0");
++    char touch_dev[64];
++    find_touch_event_device(touch_dev, sizeof(touch_dev));
++    evdev_set_file(touch_dev);
+ 
+     lv_indev_drv_init(&indev_drv);
+     indev_drv.type = LV_INDEV_TYPE_POINTER;
+@@ -137,7 +179,7 @@ void init_lvgl() {
+ void *run_lvgl_loop(void *arg) {
+     while(1) {
+         lvgl_lock();
+-        lv_timer_handler();
++        uint32_t next_ms = lv_timer_handler();
+         restore_update();
+ 
+         /* A rotation requested by the UI is applied here, on the LVGL thread and
+@@ -148,7 +190,12 @@ void *run_lvgl_loop(void *arg) {
+             ui_rotation_apply(rotation);
+         }
+         lvgl_unlock();
+-        usleep(500);
++        if (next_ms < 10) {
++            next_ms = 10;
++        } else if (next_ms > 50) {
++            next_ms = 50;
++        }
++        usleep(next_ms * 1000);
+     }
+ }
+ 

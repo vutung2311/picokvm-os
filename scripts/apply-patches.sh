@@ -29,7 +29,7 @@ apply_patch "$ROOT_DIR/sdk" "$ROOT_DIR/patches/kernel/0001-cst816x-touch-release
 apply_patch "$ROOT_DIR/sdk" "$ROOT_DIR/patches/kernel/0002-rv1106-dts-thermal-pinmux-defconfig.patch" "RV1106 DTS/defconfig patch"
 
 echo "==> Applying kvm_display Patches..."
-apply_patch "$ROOT_DIR/kvm_display" "$ROOT_DIR/patches/kvm_display/0001-display-adaptive-loop-touch-and-monitor.patch" "kvm_display loop, touch, and monitor patch"
+apply_patch "$ROOT_DIR/kvm_display" "$ROOT_DIR/patches/kvm_display/0001-display-adaptive-loop-and-touch-autodetect.patch" "kvm_display adaptive loop and touch auto-detect patch"
 
 echo "==> Applying U-Boot Patches..."
 apply_patch "$ROOT_DIR/sdk" "$ROOT_DIR/patches/uboot/0001-ab-root-devnum-and-uboot-defconfig.patch" "U-Boot android_ab root devnum and defconfig patch"
