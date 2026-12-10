@@ -44,7 +44,7 @@ INCLUDES=(
 )
 CFLAGS=("${INCLUDES[@]}" -Wno-int-conversion -Wno-implicit-function-declaration -Wno-discarded-qualifiers -O2)
 CXXFLAGS=("${INCLUDES[@]}" -DRV1106_1103 -O2)
-LDFLAGS=("-L$RK_MEDIA_OUTPUT/lib" -lpthread -lrockit -lrockchip_mpp -lrga -lm -L./lib -lrknnmrt -s)
+LDFLAGS=("-L$RK_MEDIA_OUTPUT/lib" -lpthread -lrockit -lrockchip_mpp -lrga -ldl -lm -L./lib -lrknnmrt -s)
 
 mkdir -p build/bin build/obj build/obj/npu/src build/obj/osd
 
@@ -79,12 +79,14 @@ fi
 if [ "$ui_stale" = "1" ]; then
     echo "  Building frontend device assets..."
     cd "$ROOT_DIR/kvm/ui"
-    npm ci
+    if [ ! -d node_modules ] || [ package-lock.json -nt node_modules ]; then
+        npm ci
+    fi
     npm run build:device
 fi
 
 cd "$ROOT_DIR/kvm"
-APP_VERSION="${APP_VERSION:-0.1.4}"
+APP_VERSION="${APP_VERSION:-0.1.6}"
 BUILD_TS="$(date -u +%Y%m%d%H%M%S)"
 GO_LDFLAGS="-s -w -X kvm.builtAppVersion=$APP_VERSION -X kvm.builtTimestamp=$BUILD_TS"
 if [ -n "${OTA_PUBLIC_KEY:-}" ]; then

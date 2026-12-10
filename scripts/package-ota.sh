@@ -50,8 +50,8 @@ zip -q update_system.zip update_system.tar
 sha256sum update_system.zip > update_system.zip.sha256
 
 cat << 'VERSION_EOF' > version.txt
-AppVersion: 0.1.4
-SystemVersion: 0.1.8+custom
+AppVersion: 0.1.6
+SystemVersion: 0.1.10+custom
 VERSION_EOF
 
 ota_files=(version.txt update_system.zip update_system.zip.sha256)

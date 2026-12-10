@@ -8,7 +8,7 @@ OUTPUT_DIR := $(ROOT_DIR)/output
 # Target boot medium: sd_card (default) or emmc
 TARGET_MEDIUM ?= sd_card
 
-APP_VERSION ?= 0.1.4
+APP_VERSION ?= 0.1.6
 BUILD_TS := $(shell date -u +%Y%m%d%H%M%S)
 GO_LDFLAGS := -s -w -X kvm.builtAppVersion=$(APP_VERSION) -X kvm.builtTimestamp=$(BUILD_TS)
 ifneq ($(OTA_PUBLIC_KEY),)
@@ -64,7 +64,12 @@ display: patch
 
 video: patch
 	@echo "==> Building kvm_video..."
-	@export LUCKFOX_SDK_PATH="$(ROOT_DIR)/sdk" && cd "$(ROOT_DIR)/kvm_video" && make -j$$(nproc)
+	@export LUCKFOX_SDK_PATH="$(ROOT_DIR)/sdk" && cd "$(ROOT_DIR)/kvm_video" && \
+		mkdir -p librga && \
+		ln -sfn "$$LUCKFOX_SDK_PATH/media/out/include/rga" librga/include && \
+		ln -sfn "$$LUCKFOX_SDK_PATH/media/out/rga_samples" librga/samples && \
+		cmake -B build -S . -DCMAKE_BUILD_TYPE=Release && \
+		cmake --build build -j$$(nproc)
 	@mkdir -p "$(OUTPUT_DIR)/bin" && cp -fv "$(ROOT_DIR)/kvm_video/build/bin/kvm_video" "$(OUTPUT_DIR)/bin/"
 
 app: patch
@@ -89,14 +94,14 @@ clean:
 	@echo "==> Cleaning build artifacts..."
 	rm -rf "$(OUTPUT_DIR)"
 	@cd "$(ROOT_DIR)/kvm_display" && make clean 2>/dev/null || true
-	@cd "$(ROOT_DIR)/kvm_video" && make clean 2>/dev/null || true
+	@rm -rf "$(ROOT_DIR)/kvm_video/build" 2>/dev/null || true
 	@cd "$(ROOT_DIR)/kvm" && rm -rf bin/ 2>/dev/null || true
 
 test:
-	@echo "==> Running PicoKVM test suite and regression invariant checks..."
-	@$(MAKE) -C "$(ROOT_DIR)/kvm" test
-	@echo "==> Running kvm ARM go vet..."
-	@cd "$(ROOT_DIR)/kvm" && GOOS=linux GOARCH=arm GOARM=7 go vet ./...
+	@echo "==> Running PicoKVM Go test suite and ARM go vet..."
+	@cd "$(ROOT_DIR)/kvm" && go test -v -race ./... && GOOS=linux GOARCH=arm GOARM=7 go vet ./...
+	@echo "==> Verifying frontend TypeScript and linting..."
+	@cd "$(ROOT_DIR)/kvm/ui" && npx tsc --noEmit && npm run lint
 	@echo "==> Running kvm_vpn unit tests and ARM go vet..."
 	@cd "$(ROOT_DIR)/kvm_vpn" && go test -v -race ./... && GOOS=linux GOARCH=arm GOARM=7 go vet ./...
 	@echo "==> Validating shell scripts syntax..."
